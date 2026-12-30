@@ -1,9 +1,10 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Settings, Save, Shield, CheckCircle, AlertCircle } from 'lucide-react';
+import { Settings, Save, Shield, CheckCircle, AlertCircle, MessageSquare } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { SiteSetting } from '@/lib/supabase/types';
+import { runAdminMutation } from '@/lib/admin-save';
 
 export default function AdminSettingsPage() {
   const supabase = createClient();
@@ -29,12 +30,24 @@ export default function AdminSettingsPage() {
   const [razorpayKeyId, setRazorpayKeyId] = useState('rzp_test_zipal_demo');
   const [razorpayKeySecret, setRazorpayKeySecret] = useState('••••••••••••••••');
 
+  // WhatsApp Meta Cloud API
+  const [waPhoneNumberId, setWaPhoneNumberId] = useState('');
+  const [waTemplateName, setWaTemplateName] = useState('order_status_update');
+  const [waTemplateLanguage, setWaTemplateLanguage] = useState('en');
+  const [waTokenPresent, setWaTokenPresent] = useState<boolean | null>(null);
+
   const fetchSettings = async () => {
     setLoading(true);
     try {
-      const { data } = await supabase.from('site_settings').select('*');
-      if (data) {
-        data.forEach((s: SiteSetting) => {
+      const timeoutFallback = new Promise<{ data: SiteSetting[] | null }>((resolve) =>
+        setTimeout(() => resolve({ data: null }), 8000)
+      );
+      const res = await Promise.race([
+        supabase.from('site_settings').select('*'),
+        timeoutFallback,
+      ]);
+      if (res?.data) {
+        res.data.forEach((s: SiteSetting) => {
           if (s.key === 'store_info') {
             setStoreName(s.value.name || 'Zipal.in');
             setTagline(s.value.tagline || '');
@@ -49,11 +62,15 @@ export default function AdminSettingsPage() {
             setReturnWindowDays(s.value.return_window_days ?? 7);
           } else if (s.key === 'payment_gateway') {
             setRazorpayKeyId(s.value.key_id || 'rzp_test_zipal_demo');
+          } else if (s.key === 'whatsapp_config') {
+            setWaPhoneNumberId(s.value.phone_number_id || '');
+            setWaTemplateName(s.value.template_name || 'order_status_update');
+            setWaTemplateLanguage(s.value.template_language || 'en');
           }
         });
       }
-    } catch (err: any) {
-      console.error('Error fetching settings:', err);
+    } catch (err) {
+      console.warn('Settings load skipped:', err);
     } finally {
       setLoading(false);
     }
@@ -61,6 +78,12 @@ export default function AdminSettingsPage() {
 
   useEffect(() => {
     fetchSettings();
+    fetch('/api/whatsapp/send-order-status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d) setWaTokenPresent(Boolean(d.hasToken));
+      })
+      .catch(() => setWaTokenPresent(false));
   }, []);
 
   const handleSave = async (e: React.FormEvent) => {
@@ -69,43 +92,60 @@ export default function AdminSettingsPage() {
     setNotification(null);
 
     try {
-      await supabase.from('site_settings').upsert([
-        {
-          key: 'store_info',
-          value: {
-            name: storeName.trim(),
-            tagline: tagline.trim(),
-            email: email.trim(),
-            phone: phone.trim(),
-            address: address.trim(),
-            currency: currency.trim(),
-          },
-          updated_at: new Date().toISOString(),
-        },
-        {
-          key: 'shipping_policy',
-          value: {
-            free_shipping_threshold: Number(freeShippingThreshold),
-            standard_shipping_rate: Number(standardShippingRate),
-            express_shipping_rate: Number(expressShippingRate),
-            return_window_days: Number(returnWindowDays),
-          },
-          updated_at: new Date().toISOString(),
-        },
-        {
-          key: 'payment_gateway',
-          value: {
-            key_id: razorpayKeyId.trim(),
-            provider: 'Razorpay',
-            mode: 'test',
-          },
-          updated_at: new Date().toISOString(),
-        },
-      ]);
+      await runAdminMutation(
+        supabase.from('site_settings').upsert(
+          [
+            {
+              key: 'store_info',
+              value: {
+                name: storeName.trim(),
+                tagline: tagline.trim(),
+                email: email.trim(),
+                phone: phone.trim(),
+                address: address.trim(),
+                currency: currency.trim(),
+              },
+              updated_at: new Date().toISOString(),
+            },
+            {
+              key: 'shipping_policy',
+              value: {
+                free_shipping_threshold: Number(freeShippingThreshold),
+                standard_shipping_rate: Number(standardShippingRate),
+                express_shipping_rate: Number(expressShippingRate),
+                return_window_days: Number(returnWindowDays),
+              },
+              updated_at: new Date().toISOString(),
+            },
+            {
+              key: 'payment_gateway',
+              value: {
+                key_id: razorpayKeyId.trim(),
+                provider: 'Razorpay',
+                mode: 'test',
+              },
+              updated_at: new Date().toISOString(),
+            },
+            {
+              key: 'whatsapp_config',
+              value: {
+                phone_number_id: waPhoneNumberId.trim(),
+                template_name: waTemplateName.trim() || 'order_status_update',
+                template_language: waTemplateLanguage.trim() || 'en',
+              },
+              updated_at: new Date().toISOString(),
+            },
+          ],
+          { onConflict: 'key' }
+        )
+      );
 
-      setNotification({ text: 'Website settings saved and applied to customer storefront!' });
-    } catch (err: any) {
-      setNotification({ text: err.message, isError: true });
+      setNotification({ text: 'Website & WhatsApp settings saved!' });
+    } catch (err) {
+      setNotification({
+        text: err instanceof Error ? err.message : 'Failed to save settings.',
+        isError: true,
+      });
     } finally {
       setSaving(false);
     }
@@ -296,6 +336,76 @@ export default function AdminSettingsPage() {
               </span>
             </div>
           </div>
+        </div>
+
+        {/* Meta WhatsApp Cloud API Settings */}
+        <div className="bg-white border border-[#E2E8F0] rounded-xl p-6 shadow-xs space-y-4">
+          <div className="flex items-center justify-between pb-2 border-b border-[#E2E8F0]">
+            <div className="flex items-center gap-2">
+              <MessageSquare className="w-4 h-4 text-emerald-600" />
+              <h2 className="font-serif text-base font-semibold text-[#0F172A]">
+                4. WhatsApp Order Notifications (Meta Cloud API)
+              </h2>
+            </div>
+            {waTokenPresent === true ? (
+              <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
+                Access Token Loaded
+              </span>
+            ) : waTokenPresent === false ? (
+              <span className="px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-semibold">
+                Set WHATSAPP_ACCESS_TOKEN in Env
+              </span>
+            ) : null}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+            <div>
+              <label className="block text-[#475569] font-semibold mb-1">
+                Meta Phone Number ID
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. 123456789012345"
+                value={waPhoneNumberId}
+                onChange={(e) => setWaPhoneNumberId(e.target.value)}
+                className="w-full p-2.5 bg-[#F8F9FA] border border-[#CBD5E1] rounded-lg font-mono text-[#0F172A]"
+              />
+            </div>
+            <div>
+              <label className="block text-[#475569] font-semibold mb-1">
+                Approved Template Name
+              </label>
+              <input
+                type="text"
+                placeholder="order_status_update"
+                value={waTemplateName}
+                onChange={(e) => setWaTemplateName(e.target.value)}
+                className="w-full p-2.5 bg-[#F8F9FA] border border-[#CBD5E1] rounded-lg font-mono text-[#0F172A]"
+              />
+            </div>
+            <div>
+              <label className="block text-[#475569] font-semibold mb-1">
+                Template Language Code
+              </label>
+              <input
+                type="text"
+                placeholder="en"
+                value={waTemplateLanguage}
+                onChange={(e) => setWaTemplateLanguage(e.target.value)}
+                className="w-full p-2.5 bg-[#F8F9FA] border border-[#CBD5E1] rounded-lg font-mono text-[#0F172A]"
+              />
+            </div>
+          </div>
+
+          <p className="text-[11px] text-[#64748B]">
+            Add <code className="bg-[#F1F5F9] px-1 py-0.5 rounded">WHATSAPP_ACCESS_TOKEN</code> and{' '}
+            <code className="bg-[#F1F5F9] px-1 py-0.5 rounded">WHATSAPP_PHONE_NUMBER_ID</code> in{' '}
+            <code className="bg-[#F1F5F9] px-1 py-0.5 rounded">.env.local</code> / Hostinger environment variables. When using Meta Templates, pass body variables{' '}
+            <code className="bg-[#F1F5F9] px-1 py-0.5 rounded">{'{{1}}'} Name</code>,{' '}
+            <code className="bg-[#F1F5F9] px-1 py-0.5 rounded">{'{{2}}'} Order #</code>,{' '}
+            <code className="bg-[#F1F5F9] px-1 py-0.5 rounded">{'{{3}}'} Status</code>, and{' '}
+            <code className="bg-[#F1F5F9] px-1 py-0.5 rounded">{'{{4}}'} Tracking</code>.
+          </p>
         </div>
       </form>
     </div>

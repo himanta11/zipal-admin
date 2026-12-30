@@ -16,9 +16,13 @@ import {
   User,
   MapPin,
   CreditCard,
+  MessageSquare,
+  Loader2,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
 import { Order, OrderItem } from '@/lib/supabase/types';
+import { runAdminMutation } from '@/lib/admin-save';
+import { buildOrderStatusWhatsAppMessage } from '@/lib/whatsapp';
 
 interface OrderDetailProps {
   params: Promise<{ id: string }>;
@@ -42,26 +46,44 @@ export default function OrderDetailPage({ params }: OrderDetailProps) {
   const [saving, setSaving] = useState(false);
   const [notification, setNotification] = useState<{ text: string; isError?: boolean } | null>(null);
 
+  // WhatsApp Meta Cloud API Notification state
+  const [waConfigured, setWaConfigured] = useState<boolean | null>(null);
+  const [waPhone, setWaPhone] = useState<string>('');
+  const [waMode, setWaMode] = useState<'text' | 'template'>('text');
+  const [waTemplateName, setWaTemplateName] = useState<string>('');
+  const [waTemplateLang, setWaTemplateLang] = useState<string>('en');
+  const [waMessage, setWaMessage] = useState<string>('');
+  const [waMessageEdited, setWaMessageEdited] = useState<boolean>(false);
+  const [waSendOnSave, setWaSendOnSave] = useState<boolean>(false);
+  const [sendingWa, setSendingWa] = useState<boolean>(false);
+  const [waStatusNote, setWaStatusNote] = useState<{ text: string; isError?: boolean } | null>(null);
+
   const fetchOrder = async () => {
     setLoading(true);
     try {
-      const { data, error } = await supabase
+      const timeoutFallback = new Promise<{ data: Order | null }>((resolve) =>
+        setTimeout(() => resolve({ data: null }), 8000)
+      );
+      const queryPromise = supabase
         .from('orders')
         .select('*, items:order_items(*)')
         .eq('id', id)
         .maybeSingle();
 
-      if (data) {
-        const ord = data as Order;
+      const res = await Promise.race([queryPromise, timeoutFallback]);
+      if (res?.data) {
+        const ord = res.data as Order;
         setOrder(ord);
         setStatus(ord.status);
         setPaymentStatus(ord.payment_status);
         setCourier(ord.tracking_courier || 'Bluedart Express');
         setTrackingNumber(ord.tracking_number || '');
         setInternalNotes(ord.notes || '');
+        setWaPhone(ord.customer_phone || '');
+        setWaMessageEdited(false);
       }
     } catch (err) {
-      console.error('Error fetching order', err);
+      console.warn('Order fetch skipped:', err);
     } finally {
       setLoading(false);
     }
@@ -69,42 +91,124 @@ export default function OrderDetailPage({ params }: OrderDetailProps) {
 
   useEffect(() => {
     fetchOrder();
+    fetch('/api/whatsapp/send-order-status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cfg) => {
+        if (cfg) {
+          setWaConfigured(Boolean(cfg.configured));
+          if (cfg.templateName) setWaTemplateName(cfg.templateName);
+          if (cfg.templateLanguage) setWaTemplateLang(cfg.templateLanguage);
+        }
+      })
+      .catch(() => {
+        setWaConfigured(false);
+      });
   }, [id]);
+
+  // Keep preview WhatsApp message synced with status/courier/tracking unless manually customized
+  useEffect(() => {
+    if (!order || waMessageEdited) return;
+    setWaMessage(
+      buildOrderStatusWhatsAppMessage({
+        customerName: order.customer_name,
+        orderNumber: order.order_number,
+        status,
+        courier,
+        trackingNumber,
+        totalAmount: order.total_amount,
+      })
+    );
+  }, [order, status, courier, trackingNumber, waMessageEdited]);
+
+  const sendWhatsAppNotification = async (overrideOrder?: Order) => {
+    const targetOrder = overrideOrder || order;
+    if (!targetOrder) return;
+
+    setSendingWa(true);
+    setWaStatusNote(null);
+
+    try {
+      const response = await fetch('/api/whatsapp/send-order-status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orderId: targetOrder.id,
+          customerPhone: waPhone || targetOrder.customer_phone,
+          customerName: targetOrder.customer_name,
+          orderNumber: targetOrder.order_number,
+          status,
+          courier,
+          trackingNumber,
+          totalAmount: targetOrder.total_amount,
+          mode: waMode,
+          customMessage: waMessage,
+          templateName: waTemplateName,
+          templateLanguage: waTemplateLang,
+        }),
+      });
+
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error || 'Failed to send WhatsApp update.');
+      }
+
+      setWaStatusNote({
+        text: `WhatsApp sent to +${data.recipientPhone}${data.messageId ? ` (ID: ${data.messageId.slice(0, 18)}...)` : ''}.`,
+      });
+    } catch (err) {
+      setWaStatusNote({
+        text: err instanceof Error ? err.message : 'Failed to send WhatsApp message.',
+        isError: true,
+      });
+    } finally {
+      setSendingWa(false);
+    }
+  };
 
   const handleUpdate = async () => {
     setSaving(true);
     setNotification(null);
 
     try {
-      const { error } = await supabase
-        .from('orders')
-        .update({
-          status,
-          payment_status: paymentStatus,
-          tracking_courier: courier,
-          tracking_number: trackingNumber,
-          notes: internalNotes,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', id);
+      await runAdminMutation(
+        supabase
+          .from('orders')
+          .update({
+            status,
+            payment_status: paymentStatus,
+            tracking_courier: courier,
+            tracking_number: trackingNumber,
+            notes: internalNotes,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', id)
+      );
 
-      if (error) throw error;
+      try {
+        await supabase.from('activity_logs').insert({
+          action: 'ORDER_STATUS_CHANGED',
+          details: {
+            order_number: order?.order_number,
+            new_status: status,
+            new_payment_status: paymentStatus,
+            tracking_number: trackingNumber,
+          },
+        });
+      } catch {
+        // Ignore audit log error after order save
+      }
 
-      // Log activity
-      await supabase.from('activity_logs').insert({
-        action: 'ORDER_STATUS_CHANGED',
-        details: {
-          order_number: order?.order_number,
-          new_status: status,
-          new_payment_status: paymentStatus,
-          tracking_number: trackingNumber,
-        },
-      });
+      if (waSendOnSave && order) {
+        await sendWhatsAppNotification(order);
+      }
 
       setNotification({ text: 'Order details and courier tracking updated successfully!' });
       fetchOrder();
-    } catch (err: any) {
-      setNotification({ text: err.message, isError: true });
+    } catch (err) {
+      setNotification({
+        text: err instanceof Error ? err.message : 'Failed to update order.',
+        isError: true,
+      });
     } finally {
       setSaving(false);
     }
@@ -359,6 +463,159 @@ export default function OrderDetailPage({ params }: OrderDetailProps) {
                   className="w-full p-2.5 bg-[#F8F9FA] border border-[#CBD5E1] rounded-lg font-mono text-[#0F172A]"
                 />
               </div>
+            </div>
+          </div>
+
+          {/* WhatsApp Meta Cloud API Notification Card */}
+          <div className="bg-white border border-[#E2E8F0] rounded-xl p-5 shadow-xs space-y-4 text-xs">
+            <div className="flex items-center justify-between pb-2 border-b border-[#E2E8F0]">
+              <div className="flex items-center gap-2">
+                <MessageSquare className="w-4 h-4 text-emerald-600" />
+                <h3 className="font-serif text-sm font-semibold text-[#0F172A]">
+                  WhatsApp Order Update
+                </h3>
+              </div>
+              {waConfigured === true ? (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
+                  Meta Connected
+                </span>
+              ) : waConfigured === false ? (
+                <Link
+                  href="/settings"
+                  className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-semibold hover:underline"
+                >
+                  Configure API
+                </Link>
+              ) : null}
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[#475569] font-semibold mb-1">
+                  Customer WhatsApp Number
+                </label>
+                <input
+                  type="tel"
+                  placeholder="+919864012345"
+                  value={waPhone}
+                  onChange={(e) => setWaPhone(e.target.value)}
+                  className="w-full p-2.5 bg-[#F8F9FA] border border-[#CBD5E1] rounded-lg font-mono text-[#0F172A]"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setWaMode('text')}
+                  className={`py-1.5 px-2.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+                    waMode === 'text'
+                      ? 'bg-[#174C3C] text-white border-[#174C3C]'
+                      : 'bg-[#F8F9FA] text-[#475569] border-[#CBD5E1]'
+                  }`}
+                >
+                  Direct Text
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWaMode('template')}
+                  className={`py-1.5 px-2.5 rounded-lg border text-[11px] font-semibold transition-colors ${
+                    waMode === 'template'
+                      ? 'bg-[#174C3C] text-white border-[#174C3C]'
+                      : 'bg-[#F8F9FA] text-[#475569] border-[#CBD5E1]'
+                  }`}
+                >
+                  Meta Template
+                </button>
+              </div>
+
+              {waMode === 'template' ? (
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[#475569] font-semibold mb-1">
+                      Template Name
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="order_status_update"
+                      value={waTemplateName}
+                      onChange={(e) => setWaTemplateName(e.target.value)}
+                      className="w-full p-2 bg-[#F8F9FA] border border-[#CBD5E1] rounded-lg font-mono text-[#0F172A]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[#475569] font-semibold mb-1">
+                      Language
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="en"
+                      value={waTemplateLang}
+                      onChange={(e) => setWaTemplateLang(e.target.value)}
+                      className="w-full p-2 bg-[#F8F9FA] border border-[#CBD5E1] rounded-lg font-mono text-[#0F172A]"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[#475569] font-semibold">Message Preview</label>
+                    {waMessageEdited && (
+                      <button
+                        type="button"
+                        onClick={() => setWaMessageEdited(false)}
+                        className="text-[10px] text-[#174C3C] hover:underline"
+                      >
+                        Reset Auto Message
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    rows={5}
+                    value={waMessage}
+                    onChange={(e) => {
+                      setWaMessage(e.target.value);
+                      setWaMessageEdited(true);
+                    }}
+                    className="w-full p-2.5 bg-[#F8F9FA] border border-[#CBD5E1] rounded-lg text-[11px] text-[#0F172A] leading-relaxed"
+                  />
+                </div>
+              )}
+
+              <label className="flex items-center gap-2 cursor-pointer text-[11px] text-[#475569]">
+                <input
+                  type="checkbox"
+                  checked={waSendOnSave}
+                  onChange={(e) => setWaSendOnSave(e.target.checked)}
+                  className="rounded text-[#174C3C]"
+                />
+                <span>Also send on &ldquo;Save Order Changes&rdquo;</span>
+              </label>
+
+              {waStatusNote && (
+                <div
+                  className={`p-2.5 rounded-lg border text-[11px] ${
+                    waStatusNote.isError
+                      ? 'bg-red-50 border-red-200 text-red-700'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  }`}
+                >
+                  {waStatusNote.text}
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={sendingWa}
+                onClick={() => sendWhatsAppNotification()}
+                className="w-full py-2.5 bg-[#10382D] hover:bg-[#174C3C] text-white rounded-lg font-semibold uppercase tracking-wider inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-60"
+              >
+                {sendingWa ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Send className="w-3.5 h-3.5 text-emerald-300" />
+                )}
+                <span>{sendingWa ? 'Sending WhatsApp...' : 'Send WhatsApp Update'}</span>
+              </button>
             </div>
           </div>
 
