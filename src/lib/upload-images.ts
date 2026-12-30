@@ -4,7 +4,7 @@
  */
 export async function uploadAdminImages(
   files: File[],
-  folder: 'products' | 'categories' | 'collections' = 'products'
+  folder: 'products' | 'categories' | 'collections' | 'homepage' = 'products'
 ): Promise<string[]> {
   const validFiles = files.filter((file) => file.type.startsWith('image/'));
   if (validFiles.length === 0) {

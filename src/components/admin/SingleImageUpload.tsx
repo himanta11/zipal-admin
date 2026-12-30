@@ -7,7 +7,7 @@ import { uploadAdminImages } from '@/lib/upload-images';
 
 interface SingleImageUploadProps {
   label: string;
-  folder: 'categories' | 'collections';
+  folder: 'categories' | 'collections' | 'homepage';
   value: string;
   onChange: (url: string) => void;
   emptyPrompt?: string;

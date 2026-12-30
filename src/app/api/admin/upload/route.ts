@@ -54,7 +54,9 @@ export async function POST(req: Request) {
     const entries = formData.getAll('files');
     const rawFolder = formData.get('folder');
     const folder =
-      rawFolder === 'categories' || rawFolder === 'collections' ? rawFolder : 'products';
+      rawFolder === 'categories' || rawFolder === 'collections' || rawFolder === 'homepage'
+        ? rawFolder
+        : 'products';
 
     if (!entries || entries.length === 0) {
       return NextResponse.json({ error: 'No image files provided.' }, { status: 400 });
