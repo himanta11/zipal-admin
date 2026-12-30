@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server';
-import { mkdir, writeFile } from 'fs/promises';
-import path from 'path';
-import { createClient } from '@/lib/supabase/server';
+import { createClient as createSupabaseAdmin } from '@supabase/supabase-js';
+import { createClient as createSessionClient } from '@/lib/supabase/server';
 
+const BUCKET_NAME = 'product-images';
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10 MB
+const UPLOAD_TIMEOUT_MS = 15000;
 const ALLOWED_MIME_TYPES: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/jpg': 'jpg',
@@ -23,29 +24,24 @@ function sanitizeBaseName(fileName: string): string {
   return cleaned || 'product-image';
 }
 
-async function trySupabaseUpload(
-  storagePath: string,
-  buffer: Buffer,
-  contentType: string
-): Promise<string | null> {
-  try {
-    const supabase = await createClient();
-    const uploadPromise = supabase.storage
-      .from('product-images')
-      .upload(storagePath, buffer, { contentType, upsert: false });
+async function getStorageClient() {
+  const url =
+    process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://tzvwtmxsaqcqthhnephu.supabase.co';
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-    const timeoutFallback = new Promise<{ data: null; error: Error }>((resolve) =>
-      setTimeout(() => resolve({ data: null, error: new Error('Storage timeout') }), 3000)
-    );
-
-    const { error } = await Promise.race([uploadPromise, timeoutFallback]);
-    if (error) return null;
-
-    const { data } = supabase.storage.from('product-images').getPublicUrl(storagePath);
-    return data?.publicUrl || null;
-  } catch {
-    return null;
+  if (serviceKey) {
+    return {
+      client: createSupabaseAdmin(url, serviceKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      }),
+      isServiceRole: true,
+    };
   }
+
+  return {
+    client: await createSessionClient(),
+    isServiceRole: false,
+  };
 }
 
 export async function POST(req: Request) {
@@ -62,8 +58,21 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'No image files provided.' }, { status: 400 });
     }
 
+    const { client: supabase, isServiceRole } = await getStorageClient();
+
+    if (isServiceRole) {
+      const { error: bucketErr } = await supabase.storage.createBucket(BUCKET_NAME, {
+        public: true,
+      });
+      if (bucketErr && !bucketErr.message.toLowerCase().includes('already')) {
+        return NextResponse.json(
+          { error: `Storage bucket error: ${bucketErr.message}` },
+          { status: 502 }
+        );
+      }
+    }
+
     const uploadedUrls: string[] = [];
-    const uploadDir = path.join(process.cwd(), 'public', 'uploads', folder);
 
     for (const entry of entries) {
       if (!(entry instanceof File) || entry.size === 0) {
@@ -88,16 +97,39 @@ export async function POST(req: Request) {
       const arrayBuffer = await entry.arrayBuffer();
       const buffer = Buffer.from(arrayBuffer);
       const uniqueName = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${sanitizeBaseName(entry.name)}.${ext}`;
+      const storagePath = `${folder}/${uniqueName}`;
 
-      const remoteUrl = await trySupabaseUpload(`${folder}/${uniqueName}`, buffer, entry.type);
-      if (remoteUrl) {
-        uploadedUrls.push(remoteUrl);
-        continue;
+      const uploadPromise = supabase.storage
+        .from(BUCKET_NAME)
+        .upload(storagePath, buffer, { contentType: entry.type, upsert: false });
+
+      const timeoutFallback = new Promise<{ data: null; error: Error }>((resolve) =>
+        setTimeout(
+          () => resolve({ data: null, error: new Error('Image upload to Supabase Storage timed out.') }),
+          UPLOAD_TIMEOUT_MS
+        )
+      );
+
+      const { error } = await Promise.race([uploadPromise, timeoutFallback]);
+      if (error) {
+        const hint = !isServiceRole
+          ? ' Add SUPABASE_SERVICE_ROLE_KEY in environment variables so admin uploads can access Supabase Storage.'
+          : '';
+        return NextResponse.json(
+          { error: `Upload failed: ${error.message}.${hint}` },
+          { status: 502 }
+        );
       }
 
-      await mkdir(uploadDir, { recursive: true });
-      await writeFile(path.join(uploadDir, uniqueName), buffer);
-      uploadedUrls.push(`/uploads/${folder}/${uniqueName}`);
+      const { data } = supabase.storage.from(BUCKET_NAME).getPublicUrl(storagePath);
+      if (!data?.publicUrl) {
+        return NextResponse.json(
+          { error: 'Image uploaded but public URL could not be generated.' },
+          { status: 502 }
+        );
+      }
+
+      uploadedUrls.push(data.publicUrl);
     }
 
     if (uploadedUrls.length === 0) {
