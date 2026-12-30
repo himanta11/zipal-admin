@@ -21,6 +21,7 @@ import {
 import { createClient } from '@/lib/supabase/client';
 import { Product, Category, Collection } from '@/lib/supabase/types';
 import { uploadAdminImages } from '@/lib/upload-images';
+import { formatMutationError, runAdminMutation } from '@/lib/admin-save';
 
 interface ProductFormProps {
   initialProduct?: Product | null;
@@ -295,58 +296,75 @@ export function ProductForm({
       let productId = initialProduct?.id;
 
       if (isEditing && productId) {
-        const { error } = await supabase.from('products').update(payload).eq('id', productId);
-        if (error) throw error;
+        await runAdminMutation(
+          supabase.from('products').update(payload).eq('id', productId)
+        );
       } else {
-        const { data: created, error } = await supabase.from('products').insert(payload).select().single();
-        if (error) throw error;
-        productId = created.id;
+        const createdRes = await runAdminMutation(
+          supabase.from('products').insert(payload).select().single()
+        );
+        productId = createdRes.data?.id;
+        if (!productId) {
+          throw new Error('Product was not returned after creation.');
+        }
       }
 
       // Sync Product Images
-      if (productId && images.length > 0) {
-        // Delete old image references
-        await supabase.from('product_images').delete().eq('product_id', productId);
-
-        // Insert new ones
-        const imageRows = images.map((img, idx) => ({
-          product_id: productId,
-          image_url: img.image_url,
-          alt_text: img.alt_text || name,
-          display_order: idx + 1,
-          is_primary: img.is_primary,
-        }));
-
-        await supabase.from('product_images').insert(imageRows);
-      }
-
-      // Sync Collections / Selection mappings
       if (productId) {
-        await supabase.from('collection_products').delete().eq('product_id', productId);
+        await runAdminMutation(
+          supabase.from('product_images').delete().eq('product_id', productId)
+        );
+
+        if (images.length > 0) {
+          const imageRows = images.map((img, idx) => ({
+            product_id: productId,
+            image_url: img.image_url,
+            alt_text: img.alt_text || name,
+            display_order: idx + 1,
+            is_primary: img.is_primary,
+          }));
+
+          await runAdminMutation(supabase.from('product_images').insert(imageRows));
+        }
+
+        // Sync Collections / Selection mappings
+        await runAdminMutation(
+          supabase.from('collection_products').delete().eq('product_id', productId)
+        );
         if (selectedCollectionIds.length > 0) {
           const collectionRows = selectedCollectionIds.map((colId, idx) => ({
             collection_id: colId,
             product_id: productId,
             display_order: idx + 1,
           }));
-          await supabase.from('collection_products').insert(collectionRows);
+          await runAdminMutation(
+            supabase.from('collection_products').insert(collectionRows)
+          );
         }
       }
 
-      // Record activity log
-      await supabase.from('activity_logs').insert({
-        action: isEditing ? 'PRODUCT_UPDATED' : 'PRODUCT_CREATED',
-        details: { name: payload.name, sku: payload.sku, status: submitStatus },
-      });
+      // Record activity log (best-effort)
+      try {
+        await supabase.from('activity_logs').insert({
+          action: isEditing ? 'PRODUCT_UPDATED' : 'PRODUCT_CREATED',
+          details: { name: payload.name, sku: payload.sku, status: submitStatus },
+        });
+      } catch {
+        // Ignore audit log failure once product is saved
+      }
 
       setNotification({ text: `Product "${payload.name}" successfully saved as ${submitStatus}!` });
 
       setTimeout(() => {
         router.push('/products');
       }, 800);
-    } catch (err: any) {
-      console.error('Save error', err);
-      setNotification({ text: err.message || 'Error saving product.', isError: true });
+    } catch (err: unknown) {
+      const message = formatMutationError(err);
+      console.warn('Product save failed:', message);
+      setNotification({ text: message, isError: true });
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     } finally {
       setSaving(false);
     }
