@@ -230,7 +230,7 @@ export const DEFAULT_HOMEPAGE_THEME: HomepageThemeConfig = {
   },
   deals: {
     title: 'Deals of the Day',
-    subtitle: 'Authentic handcrafted masterworks with limited-time GI craft savings.',
+    subtitle: 'Authentic handcrafted masterworks with limited-time craft savings.',
     badgeText: 'Special Craft Offer',
   },
   category_cards: {
@@ -273,7 +273,7 @@ export const DEFAULT_HOMEPAGE_THEME: HomepageThemeConfig = {
     stores: [
       {
         title: 'Under ₹999',
-        subtitle: 'Orthodox Teas & GI Spices',
+        subtitle: 'Orthodox Teas & Pure Spices',
         tag: 'Everyday Luxury',
         link: '/shop?max_price=999',
         imageUrl: 'https://images.unsplash.com/photo-1576092768241-dec231879fc3?auto=format&fit=crop&w=600&q=80',
