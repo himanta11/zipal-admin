@@ -260,7 +260,7 @@ export const DEFAULT_HOMEPAGE_THEME: HomepageThemeConfig = {
       {
         title: 'Food Items',
         subtitle: 'Magh Bihu Specials',
-        href: '/shop?category=food-pickles',
+        href: '/shop?category=food-items',
         imageUrl: '/heritage/food-magh-bihu.jpg',
       },
     ],
