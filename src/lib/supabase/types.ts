@@ -220,13 +220,16 @@ export interface Review {
   id: string;
   product_id: string;
   user_id?: string | null;
-  customer_name: string;
+  reviewer_name?: string;
+  customer_name?: string;
   rating: number;
   title?: string | null;
   comment: string;
-  is_verified_purchase: boolean;
+  is_verified_buyer?: boolean;
+  is_verified_purchase?: boolean;
   is_approved: boolean;
   created_at: string;
+  product?: { name: string; slug: string } | null;
 }
 
 export interface HomepageSection {

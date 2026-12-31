@@ -14,14 +14,17 @@ import {
   Calendar,
   CheckCircle2,
   FileSpreadsheet,
+  Star,
+  MessageSquare,
 } from 'lucide-react';
-import { Order, Product, ActivityLog } from '@/lib/supabase/types';
+import { Order, Product, ActivityLog, Review } from '@/lib/supabase/types';
 
 interface OverviewProps {
   initialOrders: Order[];
   initialProducts: Product[];
   customersCount: number;
   activityLogs: ActivityLog[];
+  initialReviews?: Review[];
 }
 
 export function AdminOverviewView({
@@ -29,6 +32,7 @@ export function AdminOverviewView({
   initialProducts,
   customersCount,
   activityLogs,
+  initialReviews = [],
 }: OverviewProps) {
   const [dateFilter, setDateFilter] = useState<'today' | '7days' | '30days' | 'all'>('30days');
 
@@ -311,6 +315,46 @@ export function AdminOverviewView({
                     <span className="font-bold text-red-600 px-2 py-0.5 bg-red-50 border border-red-200 rounded">
                       {p.stock_quantity} left
                     </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Recent Client Reviews */}
+          <div className="bg-white border border-[#E2E8F0] rounded-xl p-5 shadow-xs">
+            <div className="flex items-center justify-between pb-3 border-b border-[#E2E8F0] mb-3">
+              <h3 className="font-serif text-base font-medium text-[#0F172A] flex items-center gap-1.5">
+                <MessageSquare className="w-4 h-4 text-[#C47750]" />
+                <span>Recent Reviews</span>
+              </h3>
+              <Link href="/reviews" className="text-xs text-[#174C3C] hover:underline font-semibold">
+                Manage All
+              </Link>
+            </div>
+
+            {initialReviews.length === 0 ? (
+              <p className="text-xs text-[#64748B]">No client reviews submitted yet.</p>
+            ) : (
+              <div className="space-y-3 text-xs">
+                {initialReviews.slice(0, 4).map((rev) => (
+                  <div key={rev.id} className="pb-2.5 border-b border-[#E2E8F0]/60 last:border-0 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#10382D] truncate">
+                        {rev.reviewer_name || rev.customer_name || 'Customer'}
+                      </span>
+                      <div className="flex items-center text-[#C47750] shrink-0">
+                        {Array.from({ length: rev.rating }).map((_, i) => (
+                          <Star key={i} className="w-3 h-3 fill-current" />
+                        ))}
+                      </div>
+                    </div>
+                    {rev.product?.name && (
+                      <span className="block text-[10px] text-[#64748B] truncate">
+                        on {rev.product.name}
+                      </span>
+                    )}
+                    <p className="text-[11px] text-[#475569] line-clamp-2">{rev.comment}</p>
                   </div>
                 ))}
               </div>
