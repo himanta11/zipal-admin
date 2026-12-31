@@ -61,7 +61,7 @@ export function buildOrderStatusWhatsAppMessage({
       : lower === 'delivered'
         ? 'We hope you love your Zipal.in order!'
         : lower === 'cancelled'
-          ? 'If you have questions about this cancellation or refund, reply to this message or email care@zipal.in.'
+          ? 'If you have questions about this cancellation or refund, reply to this message or email zipalshopping@gmail.com.'
           : 'We will keep you updated as your order progresses.';
 
   return [

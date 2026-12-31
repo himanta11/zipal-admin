@@ -15,7 +15,7 @@ export default function AdminSettingsPage() {
   // Store General
   const [storeName, setStoreName] = useState('Zipal.in');
   const [tagline, setTagline] = useState('The Finest of Assam & Northeast India');
-  const [email, setEmail] = useState('care@zipal.in');
+  const [email, setEmail] = useState('zipalshopping@gmail.com');
   const [phone, setPhone] = useState('+91 98640 12345');
   const [address, setAddress] = useState('Brahmaputra Heritage Enclave, G.S. Road, Guwahati, Assam 781005');
   const [currency, setCurrency] = useState('INR');
